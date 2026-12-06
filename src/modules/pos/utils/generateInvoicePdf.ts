@@ -232,10 +232,12 @@ export function buildInvoicePdf(bill: PosBillWithRelations): jsPDF {
   doc.setTextColor(31, 41, 55);
 
   bill.items.forEach((item, index) => {
-    const plantName = item.plant?.name || 'Botanical Plant';
-    const skuText = item.plant?.sku ? ` (${item.plant.sku})` : '';
+    const isPot = item.itemType === 'POT' || Boolean(item.flowerPotId || item.potSize);
+    const potLabel = item.potSize || item.flowerPot?.size || 'Standard';
+    const plantName = isPot ? `Flower Pot (${potLabel})` : item.plant?.name || 'Botanical Plant';
+    const skuText = !isPot && item.plant?.sku ? ` (${item.plant.sku})` : '';
     const fullDesc = `${plantName}${skuText}`;
-    const category = item.plant?.category || 'NURSERY';
+    const category = isPot ? 'FLOWER POT' : item.plant?.category || 'NURSERY';
     const qty = String(item.quantity);
     const unitPrice = item.unitPrice.toFixed(2);
     const lineTotal = item.totalPrice.toFixed(2);

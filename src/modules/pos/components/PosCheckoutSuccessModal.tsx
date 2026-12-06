@@ -444,23 +444,32 @@ export const PosCheckoutSuccessModal: React.FC<PosCheckoutSuccessModalProps> = (
                 </tr>
               </thead>
               <tbody>
-                {bill.items.map((item, idx) => (
-                  <tr key={idx}>
-                    <td style={{ textAlign: 'center' }}>{idx + 1}</td>
-                    <td>
-                      <span className={styles.plantName}>{item.plant?.name || 'Botanical Plant Variety'}</span>
-                      {item.plant?.sku && (
-                        <span className={styles.plantSku}> (SKU: {item.plant.sku})</span>
-                      )}
-                    </td>
-                    <td style={{ textAlign: 'center' }}>
-                      <span className={styles.categoryBadge}>{item.plant?.category || 'NURSERY'}</span>
-                    </td>
-                    <td style={{ textAlign: 'right', fontWeight: 600 }}>{item.quantity}</td>
-                    <td style={{ textAlign: 'right' }}>₹{item.unitPrice.toFixed(2)}</td>
-                    <td style={{ textAlign: 'right', fontWeight: 600 }}>₹{item.totalPrice.toFixed(2)}</td>
-                  </tr>
-                ))}
+                {bill.items.map((item, idx) => {
+                  const isPot = item.itemType === 'POT' || Boolean(item.flowerPotId || item.potSize);
+                  const potLabel = item.potSize || item.flowerPot?.size || 'Standard';
+                  const itemTitle = isPot
+                    ? `Flower Pot (${potLabel})`
+                    : item.plant?.name || 'Botanical Plant Variety';
+                  const categoryLabel = isPot ? 'FLOWER POT' : item.plant?.category || 'NURSERY';
+
+                  return (
+                    <tr key={idx}>
+                      <td style={{ textAlign: 'center' }}>{idx + 1}</td>
+                      <td>
+                        <span className={styles.plantName}>{itemTitle}</span>
+                        {!isPot && item.plant?.sku && (
+                          <span className={styles.plantSku}> (SKU: {item.plant.sku})</span>
+                        )}
+                      </td>
+                      <td style={{ textAlign: 'center' }}>
+                        <span className={styles.categoryBadge}>{categoryLabel}</span>
+                      </td>
+                      <td style={{ textAlign: 'right', fontWeight: 600 }}>{item.quantity}</td>
+                      <td style={{ textAlign: 'right' }}>₹{item.unitPrice.toFixed(2)}</td>
+                      <td style={{ textAlign: 'right', fontWeight: 600 }}>₹{item.totalPrice.toFixed(2)}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
 

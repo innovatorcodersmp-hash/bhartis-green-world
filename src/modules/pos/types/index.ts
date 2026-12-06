@@ -39,16 +39,18 @@ import type {
   PosItemLine as PrismaPosItemLine,
   Customer,
   Plant,
+  FlowerPot,
   PaymentMode,
   RecordStatus,
 } from '@prisma/client';
 
-export type { Customer, Plant, PaymentMode, RecordStatus };
+export type { Customer, Plant, FlowerPot, PaymentMode, RecordStatus };
 export type PosBill = PrismaPosBill;
 export type PosItemLine = PrismaPosItemLine;
 
 export type PosItemLineWithPlant = PosItemLine & {
-  plant: Plant;
+  plant: Plant | null;
+  flowerPot?: FlowerPot | null;
 };
 
 export type PosBillWithRelations = PosBill & {
@@ -60,19 +62,37 @@ export type PosBillWithRelations = PosBill & {
 // 1. ZOD VALIDATION SCHEMA FOR POS LINE ITEMS
 // ============================================================================
 
-export const PosItemLineInputSchema = z.object({
-  plantId: z
-    .string()
-    .trim()
-    .min(1, { message: 'Please select a plant cultivar for this line item.' }),
-  quantity: z.coerce
-    .number()
-    .int({ message: 'Quantity must be a whole number.' })
-    .min(1, { message: 'Quantity must be at least 1 pot.' }),
-  unitPrice: z.coerce
-    .number()
-    .min(0, { message: 'Unit price cannot be negative.' }),
-});
+export const PosItemLineInputSchema = z
+  .object({
+    itemType: z.enum(['PLANT', 'POT']).optional().default('PLANT'),
+    plantId: z.string().trim().optional().nullable(),
+    flowerPotId: z.string().trim().optional().nullable(),
+    potSize: z.string().trim().optional().nullable(),
+    quantity: z.coerce
+      .number()
+      .int({ message: 'Quantity must be a whole number.' })
+      .min(1, { message: 'Quantity must be at least 1.' }),
+    unitPrice: z.coerce
+      .number()
+      .min(0, { message: 'Unit price cannot be negative.' }),
+  })
+  .superRefine((val, ctx) => {
+    if (val.itemType === 'POT') {
+      if (!val.flowerPotId) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['flowerPotId'],
+          message: 'Please select a flower pot size for this line item.',
+        });
+      }
+    } else if (!val.plantId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['plantId'],
+        message: 'Please select a plant cultivar for this line item.',
+      });
+    }
+  });
 
 export type PosItemLineInput = z.infer<typeof PosItemLineInputSchema>;
 
@@ -111,7 +131,7 @@ export const PosBillInputSchema = z.object({
     .or(z.literal('')),
   items: z
     .array(PosItemLineInputSchema)
-    .min(1, { message: 'At least one plant item must be added to the bill.' }),
+    .min(1, { message: 'At least one plant or flower pot item must be added to the bill.' }),
 });
 
 export type PosBillInput = z.infer<typeof PosBillInputSchema>;

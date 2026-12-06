@@ -57,6 +57,7 @@ import {
   X,
   LogOut,
   Calendar,
+  Flower2,
 } from 'lucide-react';
 import { APP_ROUTES } from '@/lib/constants/routes';
 import { logoutEmployeeAction, getCurrentUserAction } from '@/modules/auth/actions';
@@ -116,6 +117,12 @@ const NAV_ITEMS: NavItem[] = [
     href: APP_ROUTES.INVENTORY,
     icon: Package,
     accent: 'marigold',
+  },
+  {
+    label: 'Flower Pots',
+    href: APP_ROUTES.POTS,
+    icon: Flower2,
+    accent: 'hibiscus',
   },
   {
     label: 'Billing Counter',

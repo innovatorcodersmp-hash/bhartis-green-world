@@ -60,7 +60,7 @@ import {
 import { Input, Button, SearchableSelect } from '@/components/ui';
 import { useSetPageHeader } from '@/components/layout';
 import { APP_ROUTES } from '@/lib/constants/routes';
-import { Customer, Plant, PaymentMode, PosItemLineInput, PosBillWithRelations } from '../types';
+import { Customer, Plant, FlowerPot, PaymentMode, PosItemLineInput, PosBillWithRelations } from '../types';
 import { createPosBillAction, getNextInvoiceNumberAction } from '../actions';
 import { PosBarcodeScanner } from './PosBarcodeScanner';
 import { PosCheckoutSuccessModal } from './PosCheckoutSuccessModal';
@@ -69,12 +69,21 @@ import styles from './PosBillingForm.module.scss';
 export interface PosBillingFormProps {
   customers: Customer[];
   plants: Plant[];
+  pots?: FlowerPot[];
   initialInvoiceNumber?: string;
+}
+
+interface PosPotLineState {
+  flowerPotId: string;
+  potSize: string;
+  quantity: number | '';
+  unitPrice: number | '';
 }
 
 export const PosBillingForm: React.FC<PosBillingFormProps> = ({
   customers,
   plants,
+  pots = [],
   initialInvoiceNumber,
 }) => {
   const router = useRouter();
@@ -109,12 +118,29 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
     [plants]
   );
 
+  // Map flower pots to select options (size only)
+  const potOptions = useMemo(
+    () =>
+      pots.map((p) => ({
+        value: p.id,
+        label: p.size,
+      })),
+    [pots]
+  );
+
   // Plant lookup dictionary
   const plantMap = useMemo(() => {
     const map = new Map<string, Plant>();
     plants.forEach((p) => map.set(p.id, p));
     return map;
   }, [plants]);
+
+  // Flower Pot lookup dictionary
+  const potMap = useMemo(() => {
+    const map = new Map<string, FlowerPot>();
+    pots.forEach((p) => map.set(p.id, p));
+    return map;
+  }, [pots]);
 
   // Form State
   const [billNumber, setBillNumber] = useState<string>(initialInvoiceNumber || '');
@@ -123,6 +149,7 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('CASH');
   const [transactionId, setTransactionId] = useState<string>('');
   const [items, setItems] = useState<PosItemLineInput[]>([]);
+  const [potItems, setPotItems] = useState<PosPotLineState[]>([]);
   const [amountPaid, setAmountPaid] = useState<number>(0);
   const [isAmountManuallyEdited, setIsAmountManuallyEdited] = useState(false);
 
@@ -164,11 +191,19 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
 
-  // Real-time Subtotal
-  const subtotal = useMemo(
-    () => items.reduce((acc, it) => acc + (it.quantity || 0) * (it.unitPrice || 0), 0),
-    [items]
-  );
+  // Real-time Subtotal (Plants + Flower Pots)
+  const subtotal = useMemo(() => {
+    const plantTotal = items.reduce(
+      (acc, it) => acc + (it.quantity || 0) * (it.unitPrice || 0),
+      0
+    );
+    const potTotal = potItems.reduce((acc, pt) => {
+      const q = typeof pt.quantity === 'number' ? pt.quantity : 0;
+      const r = typeof pt.unitPrice === 'number' ? pt.unitPrice : 0;
+      return acc + q * r;
+    }, 0);
+    return plantTotal + potTotal;
+  }, [items, potItems]);
 
   // Auto-sync amountPaid with subtotal unless manually altered or in Udhar mode
   useEffect(() => {
@@ -224,6 +259,7 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
     setItems((prev) => [
       ...prev,
       {
+        itemType: 'PLANT',
         plantId: defaultPlant.id,
         quantity: 1,
         unitPrice: defaultPlant.price,
@@ -258,6 +294,103 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
 
   const handleRemoveItem = (index: number) => {
     setItems((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  // Flower Pot Line Items Handlers
+  const handleAddPotItem = () => {
+    const defaultPot = pots[0];
+    if (!defaultPot) {
+      setErrorMessage('No flower pots are currently available in Pot Inventory. Add pots under Flower Pots first.');
+      return;
+    }
+    setErrorMessage(null);
+    setPotItems((prev) => [
+      ...prev,
+      {
+        flowerPotId: defaultPot.id,
+        potSize: defaultPot.size,
+        quantity: 1,
+        unitPrice: defaultPot.rate,
+      },
+    ]);
+  };
+
+  const handleUpdatePotSize = (index: number, newPotId: string) => {
+    const selectedPot = potMap.get(newPotId);
+    setPotItems((prev) => {
+      const next = [...prev];
+      next[index] = {
+        ...next[index],
+        flowerPotId: newPotId,
+        potSize: selectedPot ? selectedPot.size : next[index].potSize,
+        unitPrice: selectedPot ? selectedPot.rate : next[index].unitPrice,
+      };
+      return next;
+    });
+  };
+
+  const handleUpdatePotQty = (index: number, valStr: string) => {
+    if (valStr === '') {
+      setPotItems((prev) => {
+        const next = [...prev];
+        next[index] = { ...next[index], quantity: '' };
+        return next;
+      });
+      return;
+    }
+    const parsed = parseInt(valStr, 10);
+    if (!isNaN(parsed)) {
+      setPotItems((prev) => {
+        const next = [...prev];
+        next[index] = { ...next[index], quantity: parsed };
+        return next;
+      });
+    }
+  };
+
+  const handleNormalizePotQty = (index: number) => {
+    setPotItems((prev) => {
+      const next = [...prev];
+      const current = next[index].quantity;
+      if (current === '' || current < 1) {
+        next[index] = { ...next[index], quantity: 1 };
+      }
+      return next;
+    });
+  };
+
+  const handleUpdatePotRate = (index: number, valStr: string) => {
+    if (valStr === '') {
+      setPotItems((prev) => {
+        const next = [...prev];
+        next[index] = { ...next[index], unitPrice: '' };
+        return next;
+      });
+      return;
+    }
+    const parsed = parseFloat(valStr);
+    if (!isNaN(parsed)) {
+      setPotItems((prev) => {
+        const next = [...prev];
+        next[index] = { ...next[index], unitPrice: parsed };
+        return next;
+      });
+    }
+  };
+
+  const handleNormalizePotRate = (index: number) => {
+    setPotItems((prev) => {
+      const next = [...prev];
+      const current = next[index].unitPrice;
+      if (current === '' || current < 0) {
+        next[index] = { ...next[index], unitPrice: 0 };
+      }
+      return next;
+    });
+  };
+
+  const handleRemovePotItem = (index: number) => {
+    setPotItems((prev) => prev.filter((_, i) => i !== index));
   };
 
   // Handler when a plant is scanned via Smartphone Camera QR/Barcode with 2s Lock
@@ -303,6 +436,7 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
         return [
           ...prev,
           {
+            itemType: 'PLANT',
             plantId: scannedPlant.id,
             quantity: 1,
             unitPrice: scannedPlant.price,
@@ -319,9 +453,25 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
     setErrorMessage(null);
     setFieldErrors({});
 
-    if (items.length === 0) {
-      setErrorMessage('Please add at least one botanical plant item to complete checkout.');
+    if (items.length === 0 && potItems.length === 0) {
+      setErrorMessage('Please add at least one botanical plant or flower pot item to complete checkout.');
       return;
+    }
+
+    for (let i = 0; i < potItems.length; i++) {
+      const pt = potItems[i];
+      if (!pt.flowerPotId) {
+        setErrorMessage(`Please select a pot size for flower pot row #${i + 1}.`);
+        return;
+      }
+      if (pt.quantity === '' || Number(pt.quantity) < 1) {
+        setErrorMessage(`Please enter a valid quantity (at least 1) for ${pt.potSize || 'flower pot'}.`);
+        return;
+      }
+      if (pt.unitPrice === '' || Number(pt.unitPrice) < 0) {
+        setErrorMessage(`Please enter a valid unit rate (₹) for ${pt.potSize || 'flower pot'}.`);
+        return;
+      }
     }
 
     if (!selectedCustomer && walkInPhone.trim() && walkInPhone.trim().length < 10) {
@@ -356,11 +506,21 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
         paymentMode,
         amountPaid: Number(amountPaid),
         transactionId: paymentMode === 'UPI' && transactionId.trim() ? transactionId.trim() : undefined,
-        items: items.map((it) => ({
-          plantId: it.plantId,
-          quantity: Number(it.quantity),
-          unitPrice: Number(it.unitPrice),
-        })),
+        items: [
+          ...items.map((it) => ({
+            itemType: 'PLANT' as const,
+            plantId: it.plantId,
+            quantity: Number(it.quantity),
+            unitPrice: Number(it.unitPrice),
+          })),
+          ...potItems.map((pt) => ({
+            itemType: 'POT' as const,
+            flowerPotId: pt.flowerPotId,
+            potSize: pt.potSize,
+            quantity: Number(pt.quantity),
+            unitPrice: Number(pt.unitPrice),
+          })),
+        ],
       };
 
       const result = await createPosBillAction(payload);
@@ -395,6 +555,7 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
     setPaymentMode('CASH');
     setTransactionId('');
     setItems([]);
+    setPotItems([]);
     setAmountPaid(0);
     setIsAmountManuallyEdited(false);
     setErrorMessage(null);
@@ -552,7 +713,7 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
                 <div key={index} className={styles.itemRow}>
                   <SearchableSelect
                     options={plantOptions}
-                    value={item.plantId}
+                    value={item.plantId || ''}
                     onChange={(val) => handleUpdateItemPlant(index, val)}
                     placeholder="Select plant variety"
                     isClearable={false}
@@ -597,6 +758,108 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
                     className={styles.deleteItemBtn}
                     onClick={() => handleRemoveItem(index)}
                     aria-label={`Remove line item ${index + 1}`}
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </section>
+
+      {/* Section 2b: Flower Pots Cart Line Items */}
+      <section className={styles.sectionCard}>
+        <div className={styles.sectionHeader}>
+          <div className={styles.headerTextGroup}>
+            <h2 className={styles.sectionTitle}>Flower Pots</h2>
+            {potItems.length > 0 && (
+              <span className={styles.itemCountBadge}>
+                {potItems.length} {potItems.length === 1 ? 'size' : 'sizes'}
+              </span>
+            )}
+          </div>
+
+          <div className={styles.headerActions}>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              onClick={handleAddPotItem}
+              disabled={pots.length === 0}
+              leftIcon={<Plus size={13} />}
+            >
+              + Add Pot Item
+            </Button>
+          </div>
+        </div>
+
+        <div className={styles.itemsContainer}>
+          {potItems.length === 0 ? (
+            <div className={styles.emptyItemsBox}>
+              <p style={{ margin: 0, fontWeight: 500, color: '#374151' }}>
+                {pots.length === 0
+                  ? 'No flower pot sizes configured in Pot Inventory yet.'
+                  : 'No flower pots added to this bill.'}
+              </p>
+              <span style={{ fontSize: '0.6875rem', color: '#6B7280' }}>
+                {pots.length === 0
+                  ? 'Add pot stock in Flower Pots from the navigation menu to bill pots here.'
+                  : 'Click "+ Add Pot Item" to bill flower pots (6 inch – 16 inch).'}
+              </span>
+            </div>
+          ) : (
+            potItems.map((potItem, index) => {
+              const potQtyNum = typeof potItem.quantity === 'number' ? potItem.quantity : 0;
+              const potRateNum = typeof potItem.unitPrice === 'number' ? potItem.unitPrice : 0;
+              const potLineTotal = potQtyNum * potRateNum;
+
+              return (
+                <div key={index} className={styles.itemRow}>
+                  <SearchableSelect
+                    options={potOptions}
+                    value={potItem.flowerPotId}
+                    onChange={(val) => handleUpdatePotSize(index, val)}
+                    placeholder="Select pot size"
+                    isClearable={false}
+                  />
+
+                  <Input
+                    type="number"
+                    label="Qty"
+                    min="1"
+                    step="1"
+                    value={potItem.quantity}
+                    onChange={(e) => handleUpdatePotQty(index, e.target.value)}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onWheel={(e) => e.currentTarget.blur()}
+                    onBlur={() => handleNormalizePotQty(index)}
+                    required
+                  />
+
+                  <Input
+                    type="number"
+                    label="Rate (₹)"
+                    min="0"
+                    step="0.01"
+                    value={potItem.unitPrice}
+                    onChange={(e) => handleUpdatePotRate(index, e.target.value)}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onWheel={(e) => e.currentTarget.blur()}
+                    onBlur={() => handleNormalizePotRate(index)}
+                    required
+                  />
+
+                  <div className={styles.itemTotal}>
+                    <small>Item Total</small>
+                    <span>₹{potLineTotal.toFixed(2)}</span>
+                  </div>
+
+                  <button
+                    type="button"
+                    className={styles.deleteItemBtn}
+                    onClick={() => handleRemovePotItem(index)}
+                    aria-label={`Remove flower pot item ${index + 1}`}
                   >
                     <Trash2 size={15} />
                   </button>
@@ -718,7 +981,12 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
           <div className={styles.summaryItem}>
             <span className={styles.summaryLabel}>Total Items:</span>
             <span className={styles.summaryValue}>
-              {items.reduce((sum, it) => sum + (it.quantity || 0), 0)} pots
+              {items.reduce((sum, it) => sum + (it.quantity || 0), 0) +
+                potItems.reduce(
+                  (sum, pt) => sum + (typeof pt.quantity === 'number' ? pt.quantity : 0),
+                  0
+                )}{' '}
+              units
             </span>
           </div>
 

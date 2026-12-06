@@ -213,13 +213,17 @@ model PosBill {
   @@index([status])
 }
 
-/// POS line item joining bill to purchased plant items
+/// POS line item joining bill to purchased plant items or flower pots
 model PosItemLine {
   id                Int                @id @default(autoincrement()) // Lightweight join table integer PK
   billId            String
   bill              PosBill            @relation(fields: [billId], references: [id], onDelete: Cascade)
-  plantId           String
-  plant             Plant              @relation(fields: [plantId], references: [id])
+  itemType          String             @default("PLANT") // "PLANT" | "POT"
+  plantId           String?
+  plant             Plant?             @relation(fields: [plantId], references: [id])
+  flowerPotId       String?
+  flowerPot         FlowerPot?         @relation(fields: [flowerPotId], references: [id])
+  potSize           String?            // Snapshot label for pot size (e.g. "10 inch")
   quantity          Int
   unitPrice         Float
   totalPrice        Float
@@ -232,6 +236,7 @@ model PosItemLine {
   // Indexes
   @@index([billId])
   @@index([plantId])
+  @@index([flowerPotId])
 }
 
 /// Landscaping project contract for lawns, resorts, farmhouses, and corporate grounds
@@ -258,6 +263,7 @@ model GardenContract {
   // Relationships
   materials         ContractMaterial[]
   payments          GardenContractPayment[]
+  siteVisits        SiteVisit[]
 
   // Indexes
   @@index([customerId])
@@ -367,4 +373,78 @@ model BackupLog {
   @@index([targetFolder])
   @@index([status])
   @@index([createdAt])
+}
+
+/// Flower pot inventory tracked by pot size, available quantity, and unit rate
+model FlowerPot {
+  id            String       @id @default(uuid())
+  size          String       @unique // "6 inch" | "8 inch" | "10 inch" | "12 inch" | "14 inch" | "16 inch"
+  qty           Int          @default(0)
+  rate          Float        @default(0.0) // Unit rate in INR (₹)
+  costPrice     Float?       // Optional procurement cost per pot in INR (₹)
+  batchRef      String?      // Optional latest batch/consignment reference
+  minStockAlert Int          @default(10)
+  location      String?      // Polyhouse / yard / rack location
+  notes         String?
+
+  // Mandatory Audit Fields
+  status        RecordStatus @default(ACTIVE)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  // Relationships
+  batches       PotBatch[]
+  posItemLines  PosItemLine[]
+
+  @@index([size])
+  @@index([status])
+  @@index([qty])
+}
+
+/// Stock movement & restock batch log for flower pots
+model PotBatch {
+  id            String       @id @default(uuid())
+  flowerPotId   String
+  flowerPot     FlowerPot    @relation(fields: [flowerPotId], references: [id], onDelete: Cascade)
+  batchNumber   String       @unique // e.g., POT-2026-0001
+  actionType    String       @default("RESTOCK") // "INITIAL" | "RESTOCK" | "ADJUSTMENT"
+  qtyChange     Int
+  unitRate      Float
+  unitCostPrice Float?
+  notes         String?
+
+  // Mandatory Audit Fields
+  status        RecordStatus @default(ACTIVE)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  @@index([flowerPotId])
+  @@index([createdAt])
+  @@index([status])
+}
+
+/// Site visit inspection & maintenance log for landscaping contracts
+model SiteVisit {
+  id               String          @id @default(uuid())
+  contractId       String?
+  contract         GardenContract? @relation(fields: [contractId], references: [id])
+  siteName         String
+  customerName     String
+  customerMobile   String
+  visitDate        DateTime        @default(now())
+  areasChecked     String
+  workDone         String
+  siteStatus       String          @default("Healthy")
+  replacementCount Int             @default(0)
+  replacementNotes String?
+  nextVisitDate    DateTime?
+  supervisorNotes  String?
+  status           RecordStatus    @default(ACTIVE)
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  @@index([contractId])
+  @@index([customerMobile])
+  @@index([status])
+  @@index([visitDate])
 }

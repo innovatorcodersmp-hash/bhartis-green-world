@@ -61,6 +61,11 @@ export const APP_ROUTES = {
   INVENTORY_EDIT: (id: string) => `/inventory/${id}/edit`,
   INVENTORY_LOG: '/inventory/log',
 
+  // 4b. Flower Pot Inventory (6" to 16" Pots)
+  POTS: '/pots',
+  POTS_NEW: '/pots/new',
+  POTS_EDIT: (id: string) => `/pots/${id}/edit`,
+
   // 5. Point of Sale (POS) & Quick Billing Counter
   POS: '/pos',
   POS_NEW: '/pos/new',

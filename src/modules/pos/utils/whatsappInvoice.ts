@@ -87,10 +87,13 @@ export function formatWhatsAppInvoiceMessage(
       : 'Credit (Udhar)';
 
   const itemLines = bill.items
-    .map(
-      (it, idx) =>
-        `${idx + 1}. *${it.plant?.name || 'Plant'}* × ${it.quantity} @ ₹${it.unitPrice.toFixed(2)} = ₹${it.totalPrice.toFixed(2)}`
-    )
+    .map((it, idx) => {
+      const isPot = it.itemType === 'POT' || Boolean(it.flowerPotId || it.potSize);
+      const label = isPot
+        ? `Flower Pot (${it.potSize || it.flowerPot?.size || 'Standard'})`
+        : it.plant?.name || 'Plant';
+      return `${idx + 1}. *${label}* × ${it.quantity} @ ₹${it.unitPrice.toFixed(2)} = ₹${it.totalPrice.toFixed(2)}`;
+    })
     .join('\n');
 
   const lines = [

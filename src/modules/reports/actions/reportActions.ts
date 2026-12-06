@@ -185,7 +185,7 @@ export async function getExecutiveReportSummaryAction(): Promise<
       }
 
       for (const line of bill.items) {
-        if (!line.plant) continue;
+        if (!line.plantId || !line.plant) continue;
         const existing = cultivarSalesMap.get(line.plantId);
         if (existing) {
           existing.quantity += line.quantity;

@@ -200,7 +200,7 @@ export async function getNurseryDashboardMetricsAction(): Promise<
 
       // Aggregate item quantities
       for (const line of bill.items) {
-        if (!line.plant) continue;
+        if (!line.plantId || !line.plant) continue;
         const existing = plantSalesMap.get(line.plantId);
         if (existing) {
           existing.quantity += line.quantity;

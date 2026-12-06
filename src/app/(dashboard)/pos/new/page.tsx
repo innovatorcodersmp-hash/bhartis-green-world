@@ -36,20 +36,23 @@
 import React from 'react';
 import { getCustomersAction } from '@/modules/customers/actions';
 import { getPlantsAction } from '@/modules/plants/actions';
+import { getFlowerPotsAction } from '@/modules/pots/actions';
 import { getNextInvoiceNumberAction } from '@/modules/pos/actions';
 import { PosBillingForm } from '@/modules/pos/components';
 
 export const dynamic = 'force-dynamic';
 
 export default async function NewPosBillPage() {
-  const [customersResult, plantsResult, invoiceNumberResult] = await Promise.all([
+  const [customersResult, plantsResult, potsResult, invoiceNumberResult] = await Promise.all([
     getCustomersAction(),
     getPlantsAction(),
+    getFlowerPotsAction(),
     getNextInvoiceNumberAction(),
   ]);
 
   const customers = customersResult.success && customersResult.data ? customersResult.data : [];
   const plants = plantsResult.success && plantsResult.data ? plantsResult.data : [];
+  const pots = potsResult.success && potsResult.data ? potsResult.data : [];
   const initialInvoiceNumber =
     invoiceNumberResult.success && invoiceNumberResult.data ? invoiceNumberResult.data : undefined;
 
@@ -57,6 +60,7 @@ export default async function NewPosBillPage() {
     <PosBillingForm
       customers={customers}
       plants={plants}
+      pots={pots}
       initialInvoiceNumber={initialInvoiceNumber}
     />
   );
