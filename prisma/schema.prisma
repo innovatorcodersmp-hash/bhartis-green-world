@@ -430,7 +430,7 @@ model FlowerPot {
   @@index([qty])
 }
 
-/// Stock movement & restock batch log for flower pots
+/// Stock movement & restock batch log for flower pots 
 model PotBatch {
   id            String       @id @default(uuid())
   flowerPotId   String
