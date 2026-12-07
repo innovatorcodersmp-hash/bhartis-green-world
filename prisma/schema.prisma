@@ -451,29 +451,3 @@ model PotBatch {
   @@index([createdAt])
   @@index([status])
 }
-
-/// Site visit inspection & maintenance log for landscaping contracts
-model SiteVisit {
-  id               String          @id @default(uuid())
-  contractId       String?
-  contract         GardenContract? @relation(fields: [contractId], references: [id])
-  siteName         String
-  customerName     String
-  customerMobile   String
-  visitDate        DateTime        @default(now())
-  areasChecked     String
-  workDone         String
-  siteStatus       String          @default("Healthy")
-  replacementCount Int             @default(0)
-  replacementNotes String?
-  nextVisitDate    DateTime?
-  supervisorNotes  String?
-  status           RecordStatus    @default(ACTIVE)
-  createdAt        DateTime        @default(now())
-  updatedAt        DateTime        @updatedAt
-
-  @@index([contractId])
-  @@index([customerMobile])
-  @@index([status])
-  @@index([visitDate])
-}
