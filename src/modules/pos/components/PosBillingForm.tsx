@@ -66,11 +66,24 @@ import { PosBarcodeScanner } from './PosBarcodeScanner';
 import { PosCheckoutSuccessModal } from './PosCheckoutSuccessModal';
 import styles from './PosBillingForm.module.scss';
 
+export interface PosBillingRowItem {
+  plantId: string;
+  quantity: number | '';
+  unitPrice: number | '';
+}
+
 export interface PosBillingFormProps {
   customers: Customer[];
   plants: Plant[];
   pots?: FlowerPot[];
   initialInvoiceNumber?: string;
+}
+
+interface PosPlantLineState {
+  itemType: 'PLANT';
+  plantId: string;
+  quantity: number | '';
+  unitPrice: number | '';
 }
 
 interface PosPotLineState {
@@ -148,9 +161,9 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
   const [walkInPhone, setWalkInPhone] = useState<string>('');
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('CASH');
   const [transactionId, setTransactionId] = useState<string>('');
-  const [items, setItems] = useState<PosItemLineInput[]>([]);
+  const [items, setItems] = useState<PosPlantLineState[]>([]);
   const [potItems, setPotItems] = useState<PosPotLineState[]>([]);
-  const [amountPaid, setAmountPaid] = useState<number>(0);
+  const [amountPaid, setAmountPaid] = useState<number | ''>(0);
   const [isAmountManuallyEdited, setIsAmountManuallyEdited] = useState(false);
 
   // Auto-fetch sequential invoice code if not provided upfront
@@ -193,10 +206,11 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
 
   // Real-time Subtotal (Plants + Flower Pots)
   const subtotal = useMemo(() => {
-    const plantTotal = items.reduce(
-      (acc, it) => acc + (it.quantity || 0) * (it.unitPrice || 0),
-      0
-    );
+    const plantTotal = items.reduce((acc, it) => {
+      const q = typeof it.quantity === 'number' ? it.quantity : 0;
+      const r = typeof it.unitPrice === 'number' ? it.unitPrice : 0;
+      return acc + q * r;
+    }, 0);
     const potTotal = potItems.reduce((acc, pt) => {
       const q = typeof pt.quantity === 'number' ? pt.quantity : 0;
       const r = typeof pt.unitPrice === 'number' ? pt.unitPrice : 0;
@@ -216,7 +230,7 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
     }
   }, [subtotal, paymentMode, isAmountManuallyEdited]);
 
-  const balanceDue = Math.max(0, subtotal - amountPaid);
+  const balanceDue = Math.max(0, subtotal - (Number(amountPaid) || 0));
 
   // Selected customer details
   const selectedCustomer = useMemo(
@@ -280,14 +294,62 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
     });
   };
 
-  const handleUpdateItemQuantity = (index: number, quantity: number) => {
-    const validQty = Math.max(1, quantity);
+  const handleUpdateItemQuantity = (index: number, valStr: string) => {
+    if (valStr === '') {
+      setItems((prev) => {
+        const next = [...prev];
+        next[index] = { ...next[index], quantity: '' };
+        return next;
+      });
+      return;
+    }
+    const parsed = parseInt(valStr, 10);
+    if (!isNaN(parsed)) {
+      setItems((prev) => {
+        const next = [...prev];
+        next[index] = { ...next[index], quantity: parsed };
+        return next;
+      });
+    }
+  };
+
+  const handleBlurItemQuantity = (index: number) => {
     setItems((prev) => {
       const next = [...prev];
-      next[index] = {
-        ...next[index],
-        quantity: validQty,
-      };
+      const current = next[index].quantity;
+      if (current === '' || current < 1) {
+        next[index] = { ...next[index], quantity: 1 };
+      }
+      return next;
+    });
+  };
+
+  const handleUpdateItemUnitPrice = (index: number, valStr: string) => {
+    if (valStr === '') {
+      setItems((prev) => {
+        const next = [...prev];
+        next[index] = { ...next[index], unitPrice: '' };
+        return next;
+      });
+      return;
+    }
+    const parsed = parseFloat(valStr);
+    if (!isNaN(parsed)) {
+      setItems((prev) => {
+        const next = [...prev];
+        next[index] = { ...next[index], unitPrice: parsed };
+        return next;
+      });
+    }
+  };
+
+  const handleBlurItemUnitPrice = (index: number) => {
+    setItems((prev) => {
+      const next = [...prev];
+      const current = next[index].unitPrice;
+      if (current === '' || current < 0) {
+        next[index] = { ...next[index], unitPrice: 0 };
+      }
       return next;
     });
   };
@@ -426,9 +488,10 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
         const existingIndex = prev.findIndex((it) => it.plantId === scannedPlant.id);
         if (existingIndex >= 0) {
           const next = [...prev];
+          const currentQty = Number(next[existingIndex].quantity) || 0;
           next[existingIndex] = {
             ...next[existingIndex],
-            quantity: (next[existingIndex].quantity || 0) + 1,
+            quantity: currentQty + 1,
           };
           return next;
         }
@@ -482,17 +545,19 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
       return;
     }
 
-    // Require registered customer or verified mobile number for Credit / Udhar
-    if (paymentMode === 'CREDIT_UDHAR') {
+    // Require registered customer or verified mobile number for Credit / Udhar or any unpaid balance
+    if (paymentMode === 'CREDIT_UDHAR' || balanceDue > 0) {
       const hasCustomer = Boolean(customerId);
       const hasValidPhone = Boolean(walkInPhone.trim() && walkInPhone.trim().length >= 10);
 
       if (!hasCustomer && !hasValidPhone) {
         setErrorMessage(
-          'Udhar (Credit) sales require selecting a registered customer account or entering a 10-digit mobile number.'
+          balanceDue > 0
+            ? `An unpaid balance of ₹${balanceDue.toFixed(2)} requires selecting a customer or entering a 10-digit mobile number to record the Udhar ledger.`
+            : 'Udhar (Credit) sales require selecting a registered customer account or entering a 10-digit mobile number.'
         );
         setFieldErrors({
-          customerId: ['Please select a customer or enter mobile number for credit sales.'],
+          customerId: ['Please select a customer or enter mobile number for credit balance.'],
         });
         return;
       }
@@ -504,7 +569,7 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
         customerId: customerId || undefined,
         customerPhone: selectedCustomer?.phone || walkInPhone.trim() || undefined,
         paymentMode,
-        amountPaid: Number(amountPaid),
+        amountPaid: Number(amountPaid) || 0,
         transactionId: paymentMode === 'UPI' && transactionId.trim() ? transactionId.trim() : undefined,
         items: [
           ...items.map((it) => ({
@@ -681,7 +746,7 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
               onClick={handleAddItem}
               leftIcon={<Plus size={13} />}
             >
-              + Add Plant Item
+              Add Plant Item
             </Button>
           </div>
         </div>
@@ -707,7 +772,7 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
             </div>
           ) : (
             items.map((item, index) => {
-              const lineTotal = (item.quantity || 0) * (item.unitPrice || 0);
+              const lineTotal = (Number(item.quantity) || 0) * (Number(item.unitPrice) || 0);
 
               return (
                 <div key={index} className={styles.itemRow}>
@@ -725,9 +790,10 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
                     min="1"
                     step="1"
                     value={item.quantity}
-                    onChange={(e) =>
-                      handleUpdateItemQuantity(index, parseInt(e.target.value, 10) || 1)
-                    }
+                    onChange={(e) => handleUpdateItemQuantity(index, e.target.value)}
+                    onBlur={() => handleBlurItemQuantity(index)}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onWheel={(e) => e.currentTarget.blur()}
                     required
                   />
 
@@ -737,14 +803,10 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
                     min="0"
                     step="0.01"
                     value={item.unitPrice}
-                    onChange={(e) => {
-                      const price = parseFloat(e.target.value) || 0;
-                      setItems((prev) => {
-                        const next = [...prev];
-                        next[index] = { ...next[index], unitPrice: price };
-                        return next;
-                      });
-                    }}
+                    onChange={(e) => handleUpdateItemUnitPrice(index, e.target.value)}
+                    onBlur={() => handleBlurItemUnitPrice(index)}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onWheel={(e) => e.currentTarget.blur()}
                     required
                   />
 
@@ -880,9 +942,8 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
 
         {/* Single Streamlined Payment Row */}
         <div
-          className={`${styles.paymentStreamlinedRow} ${
-            paymentMode === 'UPI' ? styles.hasUpi : ''
-          }`}
+          className={`${styles.paymentStreamlinedRow} ${paymentMode === 'UPI' ? styles.hasUpi : ''
+            }`}
         >
           {/* 1. Payment Mode Selector */}
           <div className={styles.paymentModeCol}>
@@ -890,9 +951,8 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
             <div className={styles.paymentModesGroup}>
               <button
                 type="button"
-                className={`${styles.paymentModeOption} ${
-                  paymentMode === 'CASH' ? styles.active : ''
-                }`}
+                className={`${styles.paymentModeOption} ${paymentMode === 'CASH' ? styles.active : ''
+                  }`}
                 onClick={() => handlePaymentModeChange('CASH')}
               >
                 <Banknote size={14} />
@@ -901,9 +961,8 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
 
               <button
                 type="button"
-                className={`${styles.paymentModeOption} ${
-                  paymentMode === 'UPI' ? styles.active : ''
-                }`}
+                className={`${styles.paymentModeOption} ${paymentMode === 'UPI' ? styles.active : ''
+                  }`}
                 onClick={() => handlePaymentModeChange('UPI')}
               >
                 <Smartphone size={14} />
@@ -912,9 +971,8 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
 
               <button
                 type="button"
-                className={`${styles.paymentModeOption} ${
-                  paymentMode === 'CREDIT_UDHAR' ? styles.active : ''
-                }`}
+                className={`${styles.paymentModeOption} ${paymentMode === 'CREDIT_UDHAR' ? styles.active : ''
+                  }`}
                 onClick={() => handlePaymentModeChange('CREDIT_UDHAR')}
               >
                 <BookOpen size={14} />
@@ -948,8 +1006,16 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
               value={amountPaid}
               onChange={(e) => {
                 setIsAmountManuallyEdited(true);
-                setAmountPaid(parseFloat(e.target.value) || 0);
+                const val = e.target.value;
+                setAmountPaid(val === '' ? '' : parseFloat(val) || 0);
               }}
+              onBlur={() => {
+                if (amountPaid === '') {
+                  setAmountPaid(0);
+                }
+              }}
+              onFocus={(e) => e.currentTarget.select()}
+              onWheel={(e) => e.currentTarget.blur()}
               errorMessage={fieldErrors.amountPaid?.[0]}
               prefixIcon={<span>₹</span>}
               required
@@ -997,13 +1063,12 @@ export const PosBillingForm: React.FC<PosBillingFormProps> = ({
 
           <div className={styles.summaryItem}>
             <span className={styles.summaryLabel}>Received:</span>
-            <span className={styles.summaryValue}>₹{Number(amountPaid).toFixed(2)}</span>
+            <span className={styles.summaryValue}>₹{(Number(amountPaid) || 0).toFixed(2)}</span>
           </div>
 
           <div
-            className={`${styles.summaryItem} ${
-              balanceDue > 0 ? styles.dueBalance : ''
-            }`}
+            className={`${styles.summaryItem} ${balanceDue > 0 ? styles.dueBalance : ''
+              }`}
           >
             <span className={styles.summaryLabel}>Balance Due:</span>
             <span className={styles.summaryValue}>

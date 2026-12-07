@@ -137,6 +137,12 @@ const NAV_ITEMS: NavItem[] = [
     accent: 'lavender',
   },
   {
+    label: 'Site Visits & WhatsApp',
+    href: APP_ROUTES.CONTRACTS_SITE_VISITS,
+    icon: Sprout,
+    accent: 'green',
+  },
+  {
     label: 'Employee',
     href: APP_ROUTES.LABOR,
     icon: UserCheck,
@@ -351,7 +357,7 @@ export const HamburgerDrawer: React.FC<HamburgerDrawerProps> = ({
               Privacy Policy
             </Link>
           </div>
-          <span className={styles.facilityInfo}>Bharti&apos;s Green World • Kolhapur</span>
+          <span className={styles.facilityInfo}>Bharti&apos;s Green World • Bambarwadi, Kolhapur</span>
           <span className={styles.appVersion}>ERP System</span>
         </div>
       </aside>

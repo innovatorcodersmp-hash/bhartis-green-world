@@ -54,6 +54,7 @@ import {
   CheckCheck,
   AlertCircle,
   Loader2,
+  Sprout,
 } from 'lucide-react';
 import { DataTable } from '@/components/datatable';
 import { MetricCard, Button } from '@/components/ui';
@@ -140,8 +141,8 @@ export const EstimateTableWrapper: React.FC<EstimateTableWrapperProps> = ({
 
     const messageLines = [
       '🌿 *BHARTI\'S GREEN WORLD • SITE QUOTATION* 🌿',
-      '📍 Shiroli / Kolhapur, Maharashtra',
-      '📞 Phone: +91 98220 12345',
+      '📍 Bambarwadi, Tal. Panhala, Dist. Kolhapur',
+      '📞 Phone: +91 85307 91085',
       '--------------------------------',
       `*Estimate No:* ${estimate.estimateNo}`,
       `*Date:* ${estimateDate}`,
@@ -389,6 +390,16 @@ export const EstimateTableWrapper: React.FC<EstimateTableWrapperProps> = ({
         searchPlaceholder="Search estimates by client or site..."
         toolbarActions={
           <div className={styles.toolbarActions}>
+            <Button
+              type="button"
+              variant="outline"
+              size="md"
+              onClick={() => router.push(APP_ROUTES.CONTRACTS_SITE_VISITS)}
+              leftIcon={<Sprout size={16} />}
+            >
+              Site Visits
+            </Button>
+
             <Button
               type="button"
               variant="outline"

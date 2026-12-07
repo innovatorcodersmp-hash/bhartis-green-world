@@ -49,6 +49,9 @@ export type PosBill = PrismaPosBill;
 export type PosItemLine = PrismaPosItemLine;
 
 export type PosItemLineWithPlant = PosItemLine & {
+  itemType?: string | null;
+  flowerPotId?: string | null;
+  potSize?: string | null;
   plant: Plant | null;
   flowerPot?: FlowerPot | null;
 };

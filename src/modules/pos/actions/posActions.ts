@@ -73,39 +73,24 @@ export async function generateNextInvoiceNumber(
   const currentYear = customYear || new Date().getFullYear();
   const prefix = `BGW-INV-${currentYear}-`;
 
-  const [latestBill, currentYearBills, legacyBills] = await Promise.all([
-    txOrPrisma.posBill.findFirst({
-      orderBy: { createdAt: 'desc' },
-      select: { billNumber: true },
-    }),
-    txOrPrisma.posBill.findMany({
-      where: {
-        billNumber: {
-          startsWith: prefix,
-        },
+  // Fetch current-year bills sequentially to avoid Promise.all contention inside transactions
+  const currentYearBills = await txOrPrisma.posBill.findMany({
+    where: {
+      billNumber: {
+        startsWith: prefix,
       },
-      select: { billNumber: true },
-      orderBy: { createdAt: 'desc' },
-      take: 200,
-    }),
-    txOrPrisma.posBill.findMany({
-      where: {
-        billNumber: {
-          startsWith: 'BILL-',
-        },
-      },
-      select: { billNumber: true },
-      orderBy: { createdAt: 'desc' },
-      take: 200,
-    }),
-  ]);
+    },
+    select: { billNumber: true },
+    orderBy: { createdAt: 'desc' },
+    take: 200,
+  });
 
   let maxSeq = 0;
 
   // 1. Scan current year BGW-INV-YYYY-XXXX codes
   for (const b of currentYearBills) {
     const regex = new RegExp(`^BGW-INV-${currentYear}-(\\d+)`, 'i');
-    const match = b.billNumber.match(regex);
+    const match = b.billNumber ? b.billNumber.match(regex) : null;
     if (match) {
       const num = parseInt(match[1], 10);
       if (!isNaN(num) && num > maxSeq) {
@@ -116,8 +101,19 @@ export async function generateNextInvoiceNumber(
 
   // 2. Scan legacy bills if no current year BGW bills found
   if (maxSeq === 0) {
+    const legacyBills = await txOrPrisma.posBill.findMany({
+      where: {
+        billNumber: {
+          startsWith: 'BILL-',
+        },
+      },
+      select: { billNumber: true },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
+
     for (const b of legacyBills) {
-      const match = b.billNumber.match(/(\d+)$/);
+      const match = b.billNumber ? b.billNumber.match(/(\d+)$/) : null;
       if (match) {
         const num = parseInt(match[1], 10);
         if (!isNaN(num) && num > maxSeq) {
@@ -128,24 +124,38 @@ export async function generateNextInvoiceNumber(
   }
 
   // 3. Fallback to latest bill number
-  if (maxSeq === 0 && latestBill?.billNumber) {
-    const match = latestBill.billNumber.match(/(\d+)$/);
-    if (match) {
-      const num = parseInt(match[1], 10);
-      if (!isNaN(num)) {
-        maxSeq = num;
+  if (maxSeq === 0) {
+    const latestBill = await txOrPrisma.posBill.findFirst({
+      orderBy: { createdAt: 'desc' },
+      select: { billNumber: true },
+    });
+    if (latestBill?.billNumber) {
+      const match = latestBill.billNumber.match(/(\d+)$/);
+      if (match) {
+        const num = parseInt(match[1], 10);
+        if (!isNaN(num) && num > maxSeq) {
+          maxSeq = num;
+        }
       }
     }
   }
 
   // 4. Increment and pad sequence to 4 digits (e.g. 0001, 0002)
-  const nextSeq = maxSeq + 1;
+  const nextSeq = Math.max(1, maxSeq + 1);
   let candidateBillNumber = `${prefix}${String(nextSeq).padStart(4, '0')}`;
 
-  // 5. Guarantee absolute uniqueness against race conditions
+  // 5. Guarantee absolute uniqueness against race conditions with safety limit
   let counter = nextSeq;
-  while (await txOrPrisma.posBill.findUnique({ where: { billNumber: candidateBillNumber } })) {
+  let safetyLimit = 0;
+  while (
+    safetyLimit < 50 &&
+    (await txOrPrisma.posBill.findUnique({
+      where: { billNumber: candidateBillNumber },
+      select: { id: true },
+    }))
+  ) {
     counter++;
+    safetyLimit++;
     candidateBillNumber = `${prefix}${String(counter).padStart(4, '0')}`;
   }
 
@@ -271,228 +281,269 @@ export async function getPosBillByIdAction(
 export async function createPosBillAction(
   rawData: PosBillInput
 ): Promise<ActionResult<PosBillWithRelations>> {
-  try {
-    // 1. Auto-generate sequential invoice number if empty or not provided
-    let candidateBillNumber = rawData.billNumber?.trim();
-    if (!candidateBillNumber) {
-      candidateBillNumber = await generateNextInvoiceNumber(prisma);
-    }
+  // Retry up to 3 times in case of concurrency collisions or race conditions
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      // 1. Sanitize items and amounts (coercing number | '' cleanly)
+      const sanitizedItems = (rawData.items || []).map((item) => ({
+        itemType: item.itemType || 'PLANT',
+        plantId: item.plantId?.trim() || null,
+        flowerPotId: item.flowerPotId?.trim() || null,
+        potSize: item.potSize?.trim() || null,
+        quantity:
+          item.quantity === ('' as any) || isNaN(Number(item.quantity)) || Number(item.quantity) < 1
+            ? 1
+            : Math.round(Number(item.quantity)),
+        unitPrice:
+          item.unitPrice === ('' as any) || isNaN(Number(item.unitPrice)) || Number(item.unitPrice) < 0
+            ? 0
+            : Number(item.unitPrice),
+      }));
 
-    const normalizedData = {
-      ...rawData,
-      billNumber: candidateBillNumber,
-    };
+      const sanitizedAmountPaid =
+        rawData.amountPaid === ('' as any) || isNaN(Number(rawData.amountPaid)) || Number(rawData.amountPaid) < 0
+          ? 0
+          : Number(rawData.amountPaid);
 
-    // 2. Validate payload with Zod
-    const validationResult = PosBillInputSchema.safeParse(normalizedData);
-    if (!validationResult.success) {
-      const fieldErrors = validationResult.error.flatten().fieldErrors;
-      const firstErrorMessage =
-        Object.values(fieldErrors).flat()[0] || 'Invalid POS bill details provided.';
+      // 2. Auto-generate sequential invoice number if empty or not provided
+      let candidateBillNumber = rawData.billNumber?.trim().toUpperCase();
+      if (!candidateBillNumber) {
+        candidateBillNumber = await generateNextInvoiceNumber(prisma);
+      }
 
-      return {
-        success: false,
-        error: firstErrorMessage,
-        fieldErrors,
+      const normalizedData = {
+        ...rawData,
+        billNumber: candidateBillNumber,
+        amountPaid: sanitizedAmountPaid,
+        items: sanitizedItems,
       };
-    }
 
-    const data = validationResult.data;
+      // 3. Validate payload with Zod
+      const validationResult = PosBillInputSchema.safeParse(normalizedData);
+      if (!validationResult.success) {
+        const fieldErrors = validationResult.error.flatten().fieldErrors;
+        const firstErrorMessage =
+          Object.values(fieldErrors).flat()[0] || 'Invalid POS bill details provided.';
 
-    // 3. Enforce Customer Requirement for Credit Udhar
-    if (data.paymentMode === 'CREDIT_UDHAR' && !data.customerId && !data.customerPhone?.trim()) {
-      return {
-        success: false,
-        error: 'A registered customer or verified mobile number is required to record a Credit / Udhar bill.',
-        fieldErrors: {
-          customerId: ['Please select a customer or enter a mobile number for credit sales.'],
-        },
-      };
-    }
+        return {
+          success: false,
+          error: firstErrorMessage,
+          fieldErrors,
+        };
+      }
 
-    // 4. Calculate total bill amount and remaining balance due
-    const totalAmount = data.items.reduce(
-      (sum, item) => sum + item.quantity * item.unitPrice,
-      0
-    );
+      const data = validationResult.data;
 
-    const balanceDue = Math.max(0, totalAmount - data.amountPaid);
+      // 4. Enforce Customer Requirement for Credit Udhar
+      if (data.paymentMode === 'CREDIT_UDHAR' && !data.customerId && !data.customerPhone?.trim()) {
+        return {
+          success: false,
+          error: 'A registered customer or verified mobile number is required to record a Credit / Udhar bill.',
+          fieldErrors: {
+            customerId: ['Please select a customer or enter a mobile number for credit sales.'],
+          },
+        };
+      }
 
-    // 5. Execute concurrency-safe atomic database transaction via Prisma ORM (with Neon timeout config)
-    const createdBill = await prisma.$transaction(
-      async (tx) => {
-        let finalBillNumber = data.billNumber;
+      // 5. Calculate total bill amount and remaining balance due
+      const totalAmount = data.items.reduce(
+        (sum, item) => sum + item.quantity * item.unitPrice,
+        0
+      );
 
-        // Check collision inside transaction; if collision occurs, re-generate next sequential code
-        const existingBill = await tx.posBill.findUnique({
-          where: { billNumber: finalBillNumber },
-        });
+      const balanceDue = Math.max(0, totalAmount - data.amountPaid);
 
-        if (existingBill) {
-          finalBillNumber = await generateNextInvoiceNumber(tx);
-        }
+      // 5. Execute concurrency-safe atomic database transaction via Prisma ORM (with Neon timeout config)
+      const createdBill = await prisma.$transaction(
+        async (tx) => {
+          let finalBillNumber = data.billNumber;
 
-        // Validate flower pot stock availability before creating bill
-        const potQtyRequested = new Map<string, number>();
-        for (const item of data.items) {
-          if (item.itemType === 'POT' && item.flowerPotId) {
-            potQtyRequested.set(
-              item.flowerPotId,
-              (potQtyRequested.get(item.flowerPotId) || 0) + item.quantity
-            );
-          }
-        }
-
-        const potSnapshotMap = new Map<string, { size: string; qty: number }>();
-        for (const [potId, requestedQty] of potQtyRequested.entries()) {
-          const pot = await tx.flowerPot.findUnique({
-            where: { id: potId },
-            select: { id: true, size: true, qty: true, status: true },
-          });
-          if (!pot || pot.status === 'ARCHIVED') {
-            throw new Error('Selected flower pot size is no longer available.');
-          }
-          if (pot.qty < requestedQty) {
-            throw new Error(
-              `Insufficient stock for ${pot.size} flower pots. Available: ${pot.qty}, Requested: ${requestedQty}.`
-            );
-          }
-          potSnapshotMap.set(pot.id, { size: pot.size, qty: pot.qty });
-        }
-
-        let finalCustomerId = data.customerId || null;
-
-        // Auto-resolve or create customer profile if credit sale provides mobile number
-        if (!finalCustomerId && data.customerPhone?.trim()) {
-          const phone = data.customerPhone.trim();
-          let customer = await tx.customer.findFirst({
-            where: { phone },
+          // Check collision inside transaction; if collision occurs, re-generate next sequential code
+          const existingBill = await tx.posBill.findUnique({
+            where: { billNumber: finalBillNumber },
           });
 
-          if (!customer) {
-            customer = await tx.customer.create({
-              data: {
-                name: `Walk-in Customer (${phone})`,
-                phone,
-                totalUdharDue: 0,
-                status: 'ACTIVE',
-              },
+          if (existingBill) {
+            finalBillNumber = await generateNextInvoiceNumber(tx);
+          }
+
+          // Validate flower pot stock availability before creating bill
+          const potQtyRequested = new Map<string, number>();
+          for (const item of data.items) {
+            if (item.itemType === 'POT' && item.flowerPotId) {
+              potQtyRequested.set(
+                item.flowerPotId,
+                (potQtyRequested.get(item.flowerPotId) || 0) + item.quantity
+              );
+            }
+          }
+
+          const potSnapshotMap = new Map<string, { size: string; qty: number }>();
+          for (const [potId, requestedQty] of potQtyRequested.entries()) {
+            const pot = await tx.flowerPot.findUnique({
+              where: { id: potId },
+              select: { id: true, size: true, qty: true, status: true },
             });
+            if (!pot || pot.status === 'ARCHIVED') {
+              throw new Error('Selected flower pot size is no longer available.');
+            }
+            if (pot.qty < requestedQty) {
+              throw new Error(
+                `Insufficient stock for ${pot.size} flower pots. Available: ${pot.qty}, Requested: ${requestedQty}.`
+              );
+            }
+            potSnapshotMap.set(pot.id, { size: pot.size, qty: pot.qty });
           }
-          finalCustomerId = customer.id;
-        }
 
-        // 5a. Create POS Bill with nested plant and flower pot line items
-        const newBill = await tx.posBill.create({
-          data: {
-            billNumber: finalBillNumber,
-            customer: finalCustomerId ? { connect: { id: finalCustomerId } } : undefined,
-            totalAmount,
-            paymentMode: data.paymentMode,
-            amountPaid: data.amountPaid,
-            balanceDue,
-            transactionId: data.transactionId ? data.transactionId : null,
-            status: 'ACTIVE',
-            items: {
-              create: data.items.map((item) => {
-                const isPot = item.itemType === 'POT';
-                const potMeta = isPot && item.flowerPotId ? potSnapshotMap.get(item.flowerPotId) : undefined;
-                return {
-                  itemType: isPot ? 'POT' : 'PLANT',
-                  plant: !isPot && item.plantId ? { connect: { id: item.plantId } } : undefined,
-                  flowerPot: isPot && item.flowerPotId ? { connect: { id: item.flowerPotId } } : undefined,
-                  potSize: isPot ? (item.potSize || potMeta?.size || null) : null,
-                  quantity: item.quantity,
-                  unitPrice: item.unitPrice,
-                  totalPrice: item.quantity * item.unitPrice,
+          let finalCustomerId = data.customerId || null;
+
+          // Auto-resolve or create customer profile if credit sale provides mobile number
+          if (!finalCustomerId && data.customerPhone?.trim()) {
+            const phone = data.customerPhone.trim();
+            let customer = await tx.customer.findFirst({
+              where: { phone },
+            });
+
+            if (!customer) {
+              customer = await tx.customer.create({
+                data: {
+                  name: `Walk-in Customer (${phone})`,
+                  phone,
+                  totalUdharDue: 0,
                   status: 'ACTIVE',
-                };
-              }),
-            },
-          },
-          include: {
-            customer: true,
-            items: {
-              include: {
-                plant: true,
-                flowerPot: true,
+                },
+              });
+            }
+            finalCustomerId = customer.id;
+          }
+
+          // 5a. Create POS Bill with nested plant and flower pot line items
+          const newBill = await tx.posBill.create({
+            data: {
+              billNumber: finalBillNumber,
+              customer: finalCustomerId ? { connect: { id: finalCustomerId } } : undefined,
+              totalAmount,
+              paymentMode: data.paymentMode,
+              amountPaid: data.amountPaid,
+              balanceDue,
+              transactionId: data.transactionId ? data.transactionId : null,
+              status: 'ACTIVE',
+              items: {
+                create: data.items.map((item) => {
+                  const isPot = item.itemType === 'POT';
+                  const potMeta = isPot && item.flowerPotId ? potSnapshotMap.get(item.flowerPotId) : undefined;
+                  return {
+                    itemType: isPot ? 'POT' : 'PLANT',
+                    plant: !isPot && item.plantId ? { connect: { id: item.plantId } } : undefined,
+                    flowerPot: isPot && item.flowerPotId ? { connect: { id: item.flowerPotId } } : undefined,
+                    potSize: isPot ? (item.potSize || potMeta?.size || null) : null,
+                    quantity: item.quantity,
+                    unitPrice: item.unitPrice,
+                    totalPrice: item.quantity * item.unitPrice,
+                    status: 'ACTIVE',
+                  };
+                }),
               },
             },
-          },
-        });
-
-        // 5b. Decrement plant & flower pot live inventory stock counts
-        for (const item of data.items) {
-          if (item.itemType === 'POT' && item.flowerPotId) {
-            await tx.flowerPot.update({
-              where: { id: item.flowerPotId },
-              data: {
-                qty: {
-                  decrement: item.quantity,
+            include: {
+              customer: true,
+              items: {
+                include: {
+                  plant: true,
+                  flowerPot: true,
                 },
               },
-            });
+            },
+          });
 
-            const saleBatchNo = `POT-SALE-${finalBillNumber}-${Date.now().toString(36).slice(-4).toUpperCase()}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
-            await tx.potBatch.create({
+          // 5b. Decrement plant & flower pot live inventory stock counts
+          for (const item of data.items) {
+            if (item.itemType === 'POT' && item.flowerPotId) {
+              await tx.flowerPot.update({
+                where: { id: item.flowerPotId },
+                data: {
+                  qty: {
+                    decrement: item.quantity,
+                  },
+                },
+              });
+
+              const saleBatchNo = `POT-SALE-${finalBillNumber}-${Date.now().toString(36).slice(-4).toUpperCase()}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+              await tx.potBatch.create({
+                data: {
+                  flowerPotId: item.flowerPotId,
+                  batchNumber: saleBatchNo,
+                  actionType: 'SALE',
+                  qtyChange: -item.quantity,
+                  unitRate: item.unitPrice,
+                  notes: `POS Sale (${finalBillNumber})`,
+                  status: 'ACTIVE',
+                },
+              });
+            } else if (item.plantId) {
+              await tx.plant.update({
+                where: { id: item.plantId },
+                data: {
+                  stockCount: {
+                    decrement: item.quantity,
+                  },
+                },
+              });
+            }
+          }
+
+          // 5c. If unpaid balance due exists and customer is linked, update customer Udhar ledger
+          if (balanceDue > 0 && finalCustomerId) {
+            await tx.customer.update({
+              where: { id: finalCustomerId },
               data: {
-                flowerPotId: item.flowerPotId,
-                batchNumber: saleBatchNo,
-                actionType: 'SALE',
-                qtyChange: -item.quantity,
-                unitRate: item.unitPrice,
-                notes: `POS Sale (${finalBillNumber})`,
-                status: 'ACTIVE',
-              },
-            });
-          } else if (item.plantId) {
-            await tx.plant.update({
-              where: { id: item.plantId },
-              data: {
-                stockCount: {
-                  decrement: item.quantity,
+                totalUdharDue: {
+                  increment: balanceDue,
                 },
               },
             });
           }
-        }
 
-        // 5c. If unpaid balance due exists and customer is linked, update customer Udhar ledger
-        if (balanceDue > 0 && finalCustomerId) {
-          await tx.customer.update({
-            where: { id: finalCustomerId },
-            data: {
-              totalUdharDue: {
-                increment: balanceDue,
-              },
-            },
-          });
-        }
+          return newBill;
+        },
+        { maxWait: 10000, timeout: 25000 }
+      );
 
-        return newBill;
-      },
-      { maxWait: 10000, timeout: 25000 }
-    );
+      // 6. Revalidate cache paths
+      revalidatePath(APP_ROUTES.POS);
+      revalidatePath(APP_ROUTES.PLANTS);
+      revalidatePath(APP_ROUTES.POTS);
+      revalidatePath(APP_ROUTES.CUSTOMERS);
+      revalidatePath(APP_ROUTES.DASHBOARD);
 
-    // 6. Revalidate cache paths
-    revalidatePath(APP_ROUTES.POS);
-    revalidatePath(APP_ROUTES.PLANTS);
-    revalidatePath(APP_ROUTES.POTS);
-    revalidatePath(APP_ROUTES.CUSTOMERS);
-    revalidatePath(APP_ROUTES.DASHBOARD);
-
-    return {
-      success: true,
-      data: createdBill,
-    };
-  } catch (error) {
-    console.error('[createPosBillAction Error]:', error);
-    return {
-      success: false,
-      error:
+      return {
+        success: true,
+        data: createdBill,
+      };
+    } catch (error) {
+      console.error(`[createPosBillAction Error - attempt ${attempt}]:`, error);
+      const isLastAttempt = attempt === 3;
+      const errMsg =
         error instanceof Error && error.message
           ? error.message
-          : 'Failed to complete POS checkout transaction. Please try again.',
-    };
+          : 'Failed to complete POS checkout transaction. Please try again.';
+      const isRetryable =
+        errMsg.includes('Unique constraint') ||
+        errMsg.includes('P2002') ||
+        errMsg.includes('Transaction already closed') ||
+        errMsg.includes('Unable to start a transaction');
+
+      if (isLastAttempt || !isRetryable) {
+        return {
+          success: false,
+          error: errMsg,
+        };
+      }
+    }
   }
+
+  return {
+    success: false,
+    error: 'Failed to complete POS checkout transaction after multiple attempts.',
+  };
 }
